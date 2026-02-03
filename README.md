@@ -8,14 +8,12 @@ This is a critical question, and the answer depends on how you use the tool.
 ### 1. Local-Only Analysis (100% Private)
 If you only use the main `streamlit run chat.py` dashboard and upload your file there, **your chat data never leaves your computer**. All parsing and analysis happen locally. In this mode, the tool is completely private. The only trade-off is that the "Topic" classification will be based on a simple keyword search, which is less accurate than the AI-powered alternative.
 
-### 2. Optional AI-Powered Analysis (Privacy Considerations)
-To unlock the full potential of the dashboard, you can run the optional `phrase.py` and `lexi.py` scripts.
+### 2. Optional Local AI Analysis (Privacy First)
+To unlock the full potential of the dashboard while maintaining complete privacy, you can use local Large Language Models (LLMs) via Ollama.
 
-*   **What Happens?** These scripts send the text content of your chat messages to Google's servers to be analyzed by their Gemini AI model. The connection is secure and encrypted.
-*   **What is Google's Data Policy?** The key privacy concern is what Google does with that data. According to the official **[Gemini API FAQ](https://ai.google.dev/faq)**:
-    > **"Google does not use customer data (like the text you send) from the Gemini API to train our models."**
-*   **What This Means:** While your data is sent to Google for processing, their stated policy is that it is **not** stored or used to train their public AI models. This is a standard and crucial privacy protection for enterprise-grade AI services.
-*   **Conclusion:** Using the AI features is **entirely optional**. If you are comfortable with Google's API data policy, they provide a much deeper and more accurate analysis. If you are not, you can still use the dashboard in its 100% private, local-only mode.
+*   **What Happens?** The scripts `phrase.py` and `lexi.py` use a locally running LLM (like Llama 3) to analyze your chat messages.
+*   **Data Privacy:** Because the AI model runs on your own hardware, **no data ever leaves your computer**. It is processed entirely offline.
+*   **Conclusion:** This provides the accuracy of advanced AI analysis without the privacy concerns of sending data to external cloud APIs.
 
 ## Compatibility
 This tool is designed to work with the standard English WhatsApp chat export format (`DD/MM/YY, HH:MM - Sender: Message`). If your phone's language or region settings result in a different format, the script may fail to parse the file.
@@ -81,6 +79,7 @@ Follow these steps to set up and run the analysis on your own chat data.
 
 ### 1. Prerequisites
 -   **Python:** Make sure you have Python installed. You can download it from [python.org](https://python.org).
+-   **Ollama:** Download and install Ollama from [ollama.com](https://ollama.com) to run the local AI model.
 -   **WhatsApp Chat Export:** Export your target chat from WhatsApp **"Without media"** and save the `.txt` file in this project's directory.
 
 ### 2. Installation
@@ -93,28 +92,26 @@ Follow these steps to set up and run the analysis on your own chat data.
     ```bash
     pip install -r req.txt
     ```
+3.  **Setup Ollama Model:**
+    Open a terminal and run:
+    ```bash
+    ollama pull llama3
+    ```
 
 ### 3. (Optional) Advanced AI Classification
-This step enables the advanced AI-powered features.
+This step enables the advanced AI-powered features using your local machine.
 
-1.  **Get a Google AI API Key:**
-    -   Visit the [Google AI Studio](https://aistudio.google.com/app/apikey) to create and copy your free API key.
-
-2.  **Create Environment File:**
-    -   Open the `.env` file in this directory.
-    -   Replace `YOUR_API_KEY_HERE` with your actual key. The line should look like: `GOOGLE_API_KEY="AIza..."`
-
-3.  **Run the AI Helper Scripts:**
+1.  **Run the AI Helper Scripts:**
     -   Run the scripts from your terminal, passing the path to your chat file as an argument.
     -   First, run `phrase.py` to classify all messages by topic.
         ```bash
         # Replace with your actual file name
-        python phrase.py "WhatsApp Chat with Titians.txt"
+        python phrase.py "WhatsApp Chat with __.txt"
         ```
     -   Next, run `lexi.py` to build a custom sentiment lexicon.
         ```bash
         # Replace with your actual file name
-        python lexi.py "WhatsApp Chat with Titians.txt"
+        python lexi.py "WhatsApp Chat with __.txt"
         ```
     These scripts create `_classes.json` and `_lexicon.json` files that the main app will automatically use.
 

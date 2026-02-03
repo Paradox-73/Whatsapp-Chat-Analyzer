@@ -1,0 +1,11 @@
+streamlit
+pandas
+numpy
+plotly
+networkx
+vaderSentiment
+emoji
+ollama
+python-dotenv
+matplotlib
+jinja2

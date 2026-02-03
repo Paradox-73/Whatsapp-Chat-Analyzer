@@ -1,5 +1,4 @@
-import google.generativeai as genai
-from google.generativeai.types import HarmCategory, HarmBlockThreshold
+import ollama
 import pandas as pd
 import json
 import time
@@ -15,20 +14,14 @@ load_dotenv()
 # ==========================================
 # CONFIGURATION
 # ==========================================
-API_KEY = os.getenv("GOOGLE_API_KEY")
-
-# RATE LIMITS (Optimized for 9 RPM / 250k TPM)
-REQUESTS_PER_MIN = 9
-# 60s / 9 reqs = 6.66s per cycle. 
-# We sleep (6.66 - api_time) to stay exactly at limit.
-TARGET_CYCLE_TIME = 60.0 / REQUESTS_PER_MIN 
+# Default model, can be overridden by env or args
+DEFAULT_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2")
 
 # BATCH SETTINGS
-# Increased to ensure we hit the char limit first
-BATCH_SIZE_LIMIT = 1000      
-# 25k tokens * 4 chars/token = 100k chars. 
-# We use 95k to leave room for the system prompt.
-CHAR_LIMIT_PER_BATCH = 95000 
+# Reduced for local models which typically have smaller context windows (e.g., 4k-8k tokens)
+# 8k tokens ~ 32k chars. Keeping it safe with ~12k chars for input to allow for system prompt + response.
+BATCH_SIZE_LIMIT = 50      
+CHAR_LIMIT_PER_BATCH = 12000
 
 # ==========================================
 # PARSING
@@ -73,11 +66,7 @@ def generate_vibe_file(df, results, filepath):
 # ==========================================
 # CLASSIFICATION ENGINE
 # ==========================================
-def classify_chat_history(filepath):
-    if not API_KEY:
-        print("Error: GOOGLE_API_KEY not found in .env file.")
-        return
-    
+def classify_chat_history(filepath, model_name=DEFAULT_MODEL):
     if not os.path.exists(filepath):
         print(f"Error: File not found at {filepath}")
         return
@@ -94,9 +83,10 @@ def classify_chat_history(filepath):
             with open(output_file, 'r') as f:
                 results = json.load(f)
             print(f"Loaded database: {len(results)} classified so far.")
-        except:
-            print("Checkpoint file corrupted. Starting fresh.")
-
+        except json.JSONDecodeError:
+            print("Checkpoint file corrupted (JSONDecodeError). Starting fresh.")
+        except Exception as e:
+            print(f"Error loading checkpoint file: {e}. Starting fresh.")
     missing_indices = [i for i in range(total_msgs) if str(i) not in results]
     
     if not missing_indices:
@@ -105,44 +95,58 @@ def classify_chat_history(filepath):
         return
 
     print(f"\nStatus: {len(missing_indices)} messages remaining.")
-    
-    genai.configure(api_key=API_KEY)
-    model = genai.GenerativeModel('gemini-1.5-flash')
-    
-    safety_settings = {category: HarmBlockThreshold.BLOCK_NONE for category in [
-        HarmCategory.HARM_CATEGORY_HARASSMENT,
-        HarmCategory.HARM_CATEGORY_HATE_SPEECH,
-        HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT,
-        HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT
-    ]}
-
+    print(f"Using Ollama model: {model_name}")
     print(f"Starting processing... Press Ctrl+C to stop safely.\n")
 
     current_idx_ptr = 0
     
+    # Pre-compiled regex for system messages
+    system_patterns = [
+        r"<Media omitted>", 
+        r"This message was deleted", 
+        r"You deleted this message",
+        r"This message was edited"
+    ]
+    
     while current_idx_ptr < len(missing_indices):
-        batch_start_time = time.time()
         
         # --- MAXIMIZED DYNAMIC BATCHING ---
         batch_ids = []
         batch_text = ""
         current_char_count = 0
         
+        # Temporary storage for auto-classified messages (skip AI)
+        auto_classified = {}
+
         while len(batch_ids) < BATCH_SIZE_LIMIT and current_idx_ptr < len(missing_indices):
             idx = missing_indices[current_idx_ptr]
             row = df.iloc[idx]
+            content = row['Message']
             
-            # Truncate single outlier messages that exceed the ENTIRE limit alone
-            # But keep them large enough (10k chars) to be useful
-            content = row['Message'][:10000] 
+            # --- AUTO-CLASSIFICATION FILTER ---
+            # Check if message is just a system/media message
+            is_system = False
+            if isinstance(content, str):
+                for pat in system_patterns:
+                    if re.search(pat, content, re.IGNORECASE):
+                        is_system = True
+                        break
             
-            msg_line = f"{idx}: {row['Sender']}: {content}\n"
+            if is_system:
+                auto_classified[str(idx)] = "Other"
+                current_idx_ptr += 1
+                continue
+            # ----------------------------------
+            
+            # Truncate single outlier messages
+            content_trunc = str(content)[:2000] 
+            
+            msg_line = f"{idx}: {row['Sender']}: {content_trunc}\n"
             msg_len = len(msg_line)
             
-            # Stop if adding this message would cross the 95k char limit
+            # Stop if adding this message would cross the limit
             if current_char_count + msg_len > CHAR_LIMIT_PER_BATCH:
                 if len(batch_ids) == 0: 
-                    # If a SINGLE message is > 95k chars (rare), send it alone (truncated above)
                     pass 
                 else:
                     break 
@@ -152,24 +156,41 @@ def classify_chat_history(filepath):
             current_char_count += msg_len
             current_idx_ptr += 1
 
+        # If we have auto-classified items, save them immediately
+        if auto_classified:
+            results.update(auto_classified)
+            with open(output_file, 'w') as f:
+                json.dump(results, f, indent=4)
+            print(f"⏩ Auto-classified {len(auto_classified)} system messages.")
+
+        # If no messages for AI (all were auto-classified), continue to next loop
+        if not batch_ids:
+            continue
+
         print(f"Processing Batch ({len(batch_ids)} msgs, {current_char_count} chars)...", end=" ", flush=True)
 
-        prompt = f"""
-        Classify these WhatsApp messages into exactly ONE category per message.
+        system_prompt = """
+        You are a data processing engine. You must output ONLY valid JSON.
+        No introductions. No explanations. No markdown formatting.
+        
+        Task: Classify WhatsApp messages into exactly ONE category per message.
         
         Categories:
-        1. "Study": Academic talk, exams, assignments, marks, classes, labs, teachers, Tech talk, coding, bugs, laptops, servers.
-        2. "Rant": Complaining, crying, anger, sadness, cursing, frustration.
-        3. "Fun": Jokes, memes, laughter (lol/haha), parties, movies, hanging out, games (Valorant/COD).
-        4. "Simping": Relationships, crushes, dating, cute stuff, couples.
-        5. "Cravings": Food, hunger, ordering (Swiggy/Zomato), mess, chai/coffee.
-        6. "Logistics": Planning, meeting times, locations, links, "ok/done", replies.
-        7. "Other": Greetings, media omitted, unintelligible. Try to keep this minimum and as last resort.
+        1. "Study": Academic, exams, assignments, labs, code, bugs, tech.
+        2. "Rant": Complaining, anger, sadness, cursing, frustration.
+        3. "Fun": Jokes, memes, laughter, parties, movies, games.
+        4. "Simping": Relationships, crushes, dating, cute stuff.
+        5. "Cravings": Food, hunger, ordering, mess, chai/coffee.
+        6. "Logistics": Planning, meeting times, locations, links, "ok/done".
+        7. "Other": Greetings, media omitted, unintelligible.
+        
+        Input Format: "ID: Sender: Message"
+        Output Format: JSON mapping ID to Category.
+        Example: {"45": "Study", "46": "Rant"}
+        """
 
-        Return ONLY valid JSON mapping ID to Category.
-        Example: {{"45": "Study", "46": "Rant"}}
-
-        Messages:
+        user_prompt = f"""
+        Classify these messages:
         {batch_text}
         """
 
@@ -179,43 +200,54 @@ def classify_chat_history(filepath):
         
         while not success and attempts < max_attempts:
             try:
-                response = model.generate_content(
-                    prompt,
-                    generation_config={"response_mime_type": "application/json"},
-                    safety_settings=safety_settings
-                )
+                response = ollama.chat(model=model_name, messages=[
+                    {'role': 'system', 'content': system_prompt},
+                    {'role': 'user', 'content': user_prompt},
+                ], format='json')
                 
-                new_data = json.loads(response.text)
-                results.update(new_data)
+                content = response['message']['content']
+                
+                # --- RESPONSE CLEANING ---
+                # Remove markdown code blocks if present
+                content = re.sub(r'```json\s*', '', content)
+                content = re.sub(r'```', '', content)
+                content = content.strip()
+                # -------------------------
+
+                new_data = json.loads(content)
+                
+                # Basic validation: ensure keys match batch_ids
+                valid_data = {}
+                for msg_id in batch_ids:
+                    s_id = str(msg_id)
+                    if s_id in new_data:
+                        valid_data[s_id] = new_data[s_id]
+                
+                if not valid_data:
+                    raise ValueError("No valid IDs returned in JSON")
+
+                results.update(valid_data)
                 with open(output_file, 'w') as f:
-                    json.dump(results, f)
+                    json.dump(results, f, indent=4)
                 
                 print(f"✅")
                 success = True
 
             except Exception as e:
                 attempts += 1
-                wait_time = attempts * 5
-                print(f"⚠️ Error: {e}. Retry in {wait_time}s...", end=" ")
-                time.sleep(wait_time)
+                print(f"⚠️ Error: {e}. Retry...", end=" ")
+                time.sleep(1)
 
         if not success:
             print(f"❌ Batch FAILED after {max_attempts} attempts. Skipping.")
-
-        # SMART RATE LIMITING
-        # We deduct the time spent waiting for the API from the cycle time
-        elapsed = time.time() - batch_start_time
-        sleep_time = max(0, TARGET_CYCLE_TIME - elapsed)
-        
-        if sleep_time > 0:
-            time.sleep(sleep_time)
 
     print("\nBatch processing finished.")
     generate_vibe_file(df, results, filepath)
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Classify WhatsApp chat messages using a GenAI model.")
+    parser = argparse.ArgumentParser(description="Classify WhatsApp chat messages using a local Ollama model.")
     parser.add_argument("filepath", type=str, help="The path to the WhatsApp chat .txt file.")
+    parser.add_argument("--model", type=str, default=DEFAULT_MODEL, help="Ollama model name (default: llama3)")
     args = parser.parse_args()
     
-    classify_chat_history(args.filepath)
+    classify_chat_history(args.filepath, args.model)

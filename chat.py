@@ -71,10 +71,26 @@ def load_data(uploaded_file=None, use_fallback=True):
                     # Load topics
                     raw_topics = data.get('topics', {})
                     if raw_topics:
+                        normalized_raw_topics = {}
                         for k, v in raw_topics.items():
                             cap_k = k.capitalize()
-                            if cap_k in default_topics:
-                                default_topics[cap_k] = list(set(default_topics[cap_k] + v))
+                            if isinstance(v, str):
+                                normalized_raw_topics[cap_k] = [v]
+                            elif isinstance(v, list):
+                                normalized_raw_topics[cap_k] = v
+                            else: # Handle other unexpected types gracefully, or just skip
+                                normalized_raw_topics[cap_k] = []
+
+                        # Now merge normalized_raw_topics into default_topics
+                        for k, v_list in normalized_raw_topics.items():
+                            if k in default_topics:
+                                # Ensure default_topics[k] is a list, although it should be by definition
+                                if not isinstance(default_topics[k], list):
+                                    default_topics[k] = []
+                                default_topics[k] = list(set(default_topics[k] + v_list))
+                            else:
+                                default_topics[k] = v_list # Add new topic
+
                         topics = default_topics
             except json.JSONDecodeError as e:
                 lexicon_error = f"JSON Syntax Error in {lexicon_path}: {e}"
@@ -140,8 +156,6 @@ def load_data(uploaded_file=None, use_fallback=True):
     # Cleaning
     sys_pattern = r'<Media omitted>|<This message was edited>|<Message deleted>|This message was deleted|pinned a message|pm -|@\S+|https?://\S+'
     df['Clean_Text'] = df['Message'].str.replace(sys_pattern, '', regex=True).str.lower()
-    df = df.dropna(subset=['Clean_Text'])
-    df = df[df['Clean_Text'].str.strip() != '']
     
     # 4. HYBRID CLASSIFICATION
     df['AI_Category'] = df.index.map(lambda x: ai_classes.get(str(x), "Unclassified"))
@@ -182,6 +196,12 @@ def generate_ngrams(text, n):
         return []
     return [" ".join(words[i:i+n]) for i in range(len(words) - n + 1)]
 
+def get_emoji_counts(text_series):
+    all_emojis = []
+    for text in text_series.dropna():
+        all_emojis.extend([e['emoji'] for e in emoji.emoji_list(text)])
+    return Counter(all_emojis)
+
 # ==========================================
 # 2. METRICS ENGINES
 # ==========================================
@@ -215,6 +235,12 @@ def calculate_psychometrics(full_df):
         u_msgs = df_s[df_s['Sender'] == user]
         if len(u_msgs) < 10: continue 
         
+        # Calculate Media Sent Count
+        media_sent_count = u_msgs['Message'].str.contains(r'<Media omitted>', na=False).sum()
+
+        # Calculate Media Sent Count
+        media_sent_count = u_msgs['Message'].str.contains(r'<Media omitted>', na=False).sum()
+
         # Basic Metrics
         turns = u_msgs.groupby('Turn_ID').size()
         avg_streak = turns.mean()
@@ -272,6 +298,7 @@ def calculate_psychometrics(full_df):
             'Avg Streak': round(avg_streak, 2),
             'Ignored Count': ignored,
             'Reply Time': round(avg_reply_min, 1),
+            'Media Sent': media_sent_count,
             'Rant Contagion': round(r_score * 100, 2),
             'Fun Contagion': round(f_score * 100, 2)
         })
@@ -370,6 +397,20 @@ with tab1:
         fig_bar = px.bar(hourly_counts, x='Datetime', y='Count', title="Hourly Habits", labels={'Datetime': 'Hour'}, template='plotly_white')
         st.plotly_chart(fig_bar, use_container_width=True)
 
+    st.markdown("---")
+    st.subheader("Top Emojis Used")
+    emoji_counts = get_emoji_counts(view_df['Message'])
+    if emoji_counts:
+        emoji_df = pd.DataFrame(emoji_counts.most_common(10), columns=['Emoji', 'Count'])
+        fig_emoji = px.bar(emoji_df, x='Count', y='Emoji', orientation='h', title="Most Used Emojis", template='plotly_white')
+        fig_emoji.update_layout(
+            yaxis={'categoryorder':'total ascending', 'tickfont': {'size': 20}},
+            height=500 # Increased height for better visibility
+        )
+        st.plotly_chart(fig_emoji, use_container_width=True)
+    else:
+        st.info("No emojis found in this selection.")
+
 # --- TAB 2: PSYCHO-METRICS ---
 with tab2:
     if selected_user == "Overview (Everyone)":
@@ -380,7 +421,7 @@ with tab2:
         if not psy_df.empty:
             st.markdown("### 🧩 Attachment & Dominance")
             st.caption("Lower Reply Time = Eager. High Ignored = Double Texting.")
-            att_cols = ['User', 'Reply Time', 'Ignored Count', 'Avg Streak', 'Total Msgs']
+            att_cols = ['User', 'Reply Time', 'Ignored Count', 'Avg Streak', 'Total Msgs', 'Media Sent']
             st.dataframe(psy_df[att_cols].style.background_gradient(subset=['Reply Time', 'Avg Streak'], cmap="Blues"), use_container_width=True, hide_index=True)
 
             st.markdown("---")
@@ -413,18 +454,53 @@ with tab3:
     
     with c2:
         st.markdown("##### 🏆 Topic Champions (Normalized)")
-        words = " ".join(view_df['Clean_Text']).split()
-        filtered = [w for w in words if w not in stopwords and len(w) >= 3] # Changed > 3 to >= 3
-        common_words = Counter(filtered).most_common(15)
+        zipf_mode = st.checkbox("Enable Zipf's Law Verification (Show All Words)", help="Displays all words without filtering stopwords or short words. Useful for observing Zipf's Law.")
+
+        words_for_counting = []
+        if zipf_mode:
+            # Filter out empty strings before joining
+            words_for_counting = " ".join(view_df[view_df['Clean_Text'].astype(bool)]['Clean_Text']).split()
+            st.warning("Zipf's Law mode is active: All words are considered (no stopwords, no length filtering).")
+        else:
+            all_words_raw = " ".join(view_df[view_df['Clean_Text'].astype(bool)]['Clean_Text']).split()
+            words_for_counting = [w for w in all_words_raw if w not in stopwords and len(w) >= 3]
+
+        common_words = Counter(words_for_counting).most_common(15)
         w_df = pd.DataFrame(common_words, columns=['Word', 'Count'])
-        fig_w = px.bar(w_df, x='Count', y='Word', orientation='h', title="Top Vocabulary", template='plotly_white')
+        
+        chart_title = "Top Vocabulary"
+        if zipf_mode:
+            chart_title = "Top Vocabulary (Unfiltered - Zipf's Law View)"
+
+        fig_w = px.bar(w_df, x='Count', y='Word', orientation='h', title=chart_title, template='plotly_white')
+        
+        if zipf_mode and not w_df.empty:
+            # Calculate theoretical Zipf frequencies
+            max_freq = w_df['Count'].iloc[0]
+            ranks = np.arange(1, len(w_df) + 1)
+            zipf_freqs = max_freq / ranks
+            
+            # Add Zipf's Law curve as a line trace
+            fig_w.add_trace(go.Scatter(
+                x=zipf_freqs, 
+                y=w_df['Word'], 
+                mode='lines+markers', 
+                name="Zipf's Law (Theoretical)",
+                line=dict(color='yellow', width=2),
+                marker=dict(color='yellow', size=8),
+                hoverinfo='text',
+                text=[f"Rank {r}: Expected {f:.0f}" for r, f in zip(ranks, zipf_freqs)]
+            ))
+            
+            fig_w.update_layout(showlegend=True) # Show legend for the new trace
         fig_w.update_layout(yaxis={'categoryorder':'total ascending'})
         st.plotly_chart(fig_w, use_container_width=True)
 
         st.markdown("---")
         st.subheader("Most Repeated Phrases")
 
-        all_clean_text = " ".join(view_df['Clean_Text'])
+        # Filter out empty strings before joining
+        all_clean_text = " ".join(view_df[view_df['Clean_Text'].astype(bool)]['Clean_Text'])
         
         for n in range(2, 11): # N-grams from 2-word to 10-word
             ngrams = generate_ngrams(all_clean_text, n)

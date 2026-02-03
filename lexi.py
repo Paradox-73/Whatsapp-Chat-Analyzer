@@ -1,5 +1,4 @@
-import google.generativeai as genai
-from google.generativeai.types import HarmCategory, HarmBlockThreshold
+import ollama
 import pandas as pd
 import json
 import time
@@ -15,12 +14,16 @@ load_dotenv()
 # ==========================================
 # CONFIGURATION
 # ==========================================
-API_KEY = os.getenv("GOOGLE_API_KEY")
+# Default model, can be overridden by env or args
+DEFAULT_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2")
+
 WORD_LIMIT = 5000 
 
-# RATE LIMITS (9 RPM)
-REQUESTS_PER_MIN = 9
-TARGET_CYCLE_TIME = 60.0 / REQUESTS_PER_MIN
+# BATCH SETTINGS
+# Reduced for local models
+# 1000 words list + prompt might be large, but usually fits 8k context. 
+# Reducing to 300 to be safe and get better quality.
+BATCH_SIZE = 300 
 
 # ==========================================
 # 1. LOCAL PROCESSING
@@ -56,11 +59,7 @@ def parse_and_count_words(filepath):
 # ==========================================
 # 2. ITERATIVE UPDATE LOGIC
 # ==========================================
-def update_lexicon(filepath):
-    if not API_KEY:
-        print("Error: GOOGLE_API_KEY not found in .env file.")
-        return
-
+def update_lexicon(filepath, model_name=DEFAULT_MODEL):
     if not os.path.exists(filepath):
         print(f"Error: File not found at {filepath}")
         return
@@ -74,8 +73,10 @@ def update_lexicon(filepath):
             with open(output_file, 'r') as f:
                 existing_data = json.load(f)
             print(f"Loaded existing lexicon: {output_file}")
-        except:
-            pass
+        except json.JSONDecodeError:
+            print(f"Error: Existing lexicon file '{output_file}' is not a valid JSON. Initializing with empty data.")
+        except Exception as e:
+            print(f"Error loading existing lexicon file '{output_file}': {e}. Initializing with empty data.")
 
     # Find New Words
     known_words = set(existing_data['lexicon'].keys()) | set(existing_data['stopwords'])
@@ -86,21 +87,18 @@ def update_lexicon(filepath):
         print("No new words to classify!")
         return
 
-    print(f"Found {len(new_words)} new words. Sending to Gemini...")
+    print(f"Found {len(new_words)} new words. Using Ollama model: {model_name}...")
 
-    genai.configure(api_key=API_KEY)
-    model = genai.GenerativeModel('gemini-1.5-flash')
-    
-    # 8000 words ~ 20k-24k tokens (including overhead)
-    BATCH_SIZE = 1000 
-    
     for i in range(0, len(new_words), BATCH_SIZE):
-        batch_start_time = time.time()
-        
         batch = new_words[i:i+BATCH_SIZE]
         print(f"Processing batch {i//BATCH_SIZE + 1} ({len(batch)} words)...", end=" ", flush=True)
         
-        prompt = f"""
+        system_prompt = """
+        You are an AI assistant specialized in linguistics and sentiment analysis for Hinglish/English chat data.
+        Return raw JSON only.
+        """
+        
+        user_prompt = f"""
         Classify these Hinglish/English words from a college group chat.
         Words: {", ".join(batch)}
 
@@ -119,18 +117,13 @@ def update_lexicon(filepath):
         """
 
         try:
-            response = model.generate_content(
-                prompt,
-                generation_config={"response_mime_type": "application/json"},
-                safety_settings={category: HarmBlockThreshold.BLOCK_NONE for category in [
-                    HarmCategory.HARM_CATEGORY_HARASSMENT,
-                    HarmCategory.HARM_CATEGORY_HATE_SPEECH,
-                    HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT,
-                    HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT
-                ]}
-            )
+            response = ollama.chat(model=model_name, messages=[
+                {'role': 'system', 'content': system_prompt},
+                {'role': 'user', 'content': user_prompt},
+            ], format='json')
             
-            new_data = json.loads(response.text)
+            content = response['message']['content']
+            new_data = json.loads(content)
             
             existing_data['lexicon'].update(new_data.get('lexicon', {}))
             existing_data['stopwords'] = list(set(existing_data['stopwords'] + new_data.get('stopwords', [])))
@@ -138,7 +131,16 @@ def update_lexicon(filepath):
             # Merge Topics
             for topic, words in new_data.get('topics', {}).items():
                 topic = topic.capitalize()
+                # Ensure words from new_data is a list
+                if isinstance(words, str):
+                    words = [words]
+                elif not isinstance(words, list): # Handle other unexpected types gracefully
+                    words = []
+
                 if topic in existing_data['topics']:
+                    # Ensure existing topic value is a list before concatenation
+                    if isinstance(existing_data['topics'][topic], str):
+                        existing_data['topics'][topic] = [existing_data['topics'][topic]]
                     existing_data['topics'][topic] = list(set(existing_data['topics'][topic] + words))
                 else:
                     existing_data['topics'][topic] = words
@@ -146,18 +148,10 @@ def update_lexicon(filepath):
             print(f"✅ Success! (+{len(new_data.get('lexicon', {}))} words)")
 
         except json.JSONDecodeError:
-            print("❌ Batch failed: JSON Parsing Error (likely truncation)")
-            # Debug: Print the end of the response to see where it cut off
-            if response and response.text:
-                print(f"   Tail of response: ...{response.text[-100:]}")
+            print("❌ Batch failed: JSON Parsing Error")
         except Exception as e:
             print(f"❌ Batch failed: {e}")
-        
-        # SMART SLEEP
-        elapsed = time.time() - batch_start_time
-        sleep_time = max(0, TARGET_CYCLE_TIME - elapsed)
-        if sleep_time > 0:
-            time.sleep(sleep_time)
+            time.sleep(1)
 
     with open(output_file, 'w') as f:
         json.dump(existing_data, f, indent=4)
@@ -165,8 +159,9 @@ def update_lexicon(filepath):
     print("\nLexicon Updated Successfully!")
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Create a sentiment lexicon from a WhatsApp chat file.")
+    parser = argparse.ArgumentParser(description="Create a sentiment lexicon from a WhatsApp chat file using local Ollama.")
     parser.add_argument("filepath", type=str, help="The path to the WhatsApp chat .txt file.")
+    parser.add_argument("--model", type=str, default=DEFAULT_MODEL, help="Ollama model name (default: llama3)")
     args = parser.parse_args()
     
-    update_lexicon(args.filepath)
+    update_lexicon(args.filepath, args.model)
