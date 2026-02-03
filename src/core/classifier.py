@@ -54,7 +54,8 @@ def parse_chat(filepath):
 # FILE GENERATOR
 # ==========================================
 def generate_vibe_file(df, results, filepath):
-    vibe_file = f"{filepath}_vibes.txt"
+    file_basename = os.path.basename(filepath)
+    vibe_file = os.path.join("data/processed", f"{file_basename}_vibes.txt")
     print(f"\nGenerating {vibe_file}...")
     with open(vibe_file, 'w', encoding='utf-8') as f:
         for idx, row in df.iterrows():
@@ -71,7 +72,8 @@ def classify_chat_history(filepath, model_name=DEFAULT_MODEL):
         print(f"Error: File not found at {filepath}")
         return
 
-    output_file = f"{filepath}_classes.json"
+    file_basename = os.path.basename(filepath)
+    output_file = os.path.join("data/processed", f"{file_basename}_classes.json")
 
     df = parse_chat(filepath)
     total_msgs = len(df)

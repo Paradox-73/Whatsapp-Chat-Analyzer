@@ -30,7 +30,7 @@ def load_data(uploaded_file=None, use_fallback=True):
     
     # Dynamically find the classes file based on the uploaded file's name
     if uploaded_file:
-        classes_path = f"{uploaded_file.name}_classes.json"
+        classes_path = f"data/processed/{uploaded_file.name}_classes.json"
         if os.path.exists(classes_path):
             try:
                 with open(classes_path, 'r') as f:
@@ -59,7 +59,7 @@ def load_data(uploaded_file=None, use_fallback=True):
 
     # Dynamically find the lexicon file
     if uploaded_file:
-        lexicon_path = f"{uploaded_file.name}_lexicon.json"
+        lexicon_path = f"data/processed/{uploaded_file.name}_lexicon.json"
         if os.path.exists(lexicon_path):
             try:
                 with open(lexicon_path, 'r') as f:
@@ -114,8 +114,8 @@ def load_data(uploaded_file=None, use_fallback=True):
     if uploaded_file:
         content = uploaded_file.getvalue().decode("utf-8")
         # Fallback for when no file is uploaded but dummy exists
-    elif os.path.exists('dummy_chat.txt'):
-        with open('dummy_chat.txt', 'r', encoding='utf-8') as f:
+    elif os.path.exists('data/raw/dummy_chat.txt'):
+        with open('data/raw/dummy_chat.txt', 'r', encoding='utf-8') as f:
             content = f.read()
     else:
         return None, None, None, False, None

@@ -1,25 +1,19 @@
-# Virtual environment
+# # Virtual environment
 chat/
-/chat/
 
-# Private data files
-*.txt
 
-# Generated analysis files
-*.txt_classes.json
-*.txt_lexicon.json
-*.txt_vibes.txt
-lexicon.json
-message_classes.json
+# # Python cache
+# __pycache__/
+# *.pyc\
+.cache/
 
-# Python cache
-__pycache__/
-*.pyc
+# # IDE and OS files
+# .idea/
+# .vscode/
+# .DS_Store
 
-# IDE and OS files
-.idea/
-.vscode/
-.DS_Store
+# # Environment variables
+# .env
 
-# Environment variables
-.env
+data/
+logs/

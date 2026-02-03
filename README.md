@@ -85,8 +85,8 @@ Follow these steps to set up and run the analysis on your own chat data.
 ### 2. Installation
 1.  **Set up Virtual Environment:**
     ```bash
-    python -m venv chat
-    .\chat\Scripts\activate
+    python -m venv .venv
+    .\.venv\Scripts\activate
     ```
 2.  **Install Dependencies:**
     ```bash
@@ -95,7 +95,7 @@ Follow these steps to set up and run the analysis on your own chat data.
 3.  **Setup Ollama Model:**
     Open a terminal and run:
     ```bash
-    ollama pull llama3
+    ollama pull llama3.2
     ```
 
 ### 3. (Optional) Advanced AI Classification
@@ -106,12 +106,12 @@ This step enables the advanced AI-powered features using your local machine.
     -   First, run `phrase.py` to classify all messages by topic.
         ```bash
         # Replace with your actual file name
-        python phrase.py "WhatsApp Chat with __.txt"
+        python src/core/classifier.py "WhatsApp Chat with __.txt"
         ```
     -   Next, run `lexi.py` to build a custom sentiment lexicon.
         ```bash
         # Replace with your actual file name
-        python lexi.py "WhatsApp Chat with __.txt"
+        python src/core/lexicon_generator.py "WhatsApp Chat with __.txt"
         ```
     These scripts create `_classes.json` and `_lexicon.json` files that the main app will automatically use.
 
@@ -119,7 +119,7 @@ This step enables the advanced AI-powered features using your local machine.
 Once the setup is complete, launch the Streamlit dashboard.
 
 ```bash
-streamlit run chat.py
+streamlit run src/app.py
 ```
 
 Your web browser will open with the interactive dashboard. Upload your chat file to begin the analysis.

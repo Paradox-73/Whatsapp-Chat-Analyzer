@@ -64,7 +64,8 @@ def update_lexicon(filepath, model_name=DEFAULT_MODEL):
         print(f"Error: File not found at {filepath}")
         return
         
-    output_file = f"{filepath}_lexicon.json"
+    file_basename = os.path.basename(filepath)
+    output_file = os.path.join("data/processed", f"{file_basename}_lexicon.json")
 
     # Load Existing
     existing_data = {"lexicon": {}, "stopwords": [], "topics": {}}
