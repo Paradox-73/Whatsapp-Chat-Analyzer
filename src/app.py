@@ -11,13 +11,82 @@ from collections import Counter
 from vaderSentiment.vaderSentiment import SentimentIntensityAnalyzer
 import emoji
 import warnings
+from sklearn.feature_extraction.text import TfidfVectorizer
+from fpdf import FPDF
+import base64
 
 warnings.filterwarnings("ignore")
 st.set_page_config(page_title="Group Chat Insider", layout="wide", page_icon="🕵️")
 
+# ==========================================
+# PDF GENERATOR
+# ==========================================
+class WrappedPDF(FPDF):
+    def header(self):
+        self.set_fill_color(25, 20, 20)
+        self.rect(0, 0, 210, 297, 'F')
+        self.set_font('Arial', 'B', 24)
+        self.set_text_color(29, 185, 84) # Spotify Green
+        self.cell(0, 20, 'GROUP CHAT INSIDER: WRAPPED', 0, 1, 'C')
+        self.ln(10)
+
+def generate_pdf(data, title):
+    pdf = WrappedPDF()
+    pdf.add_page()
+    pdf.set_text_color(255, 255, 255)
+    
+    pdf.set_font('Arial', 'B', 32)
+    pdf.cell(0, 20, title, 0, 1, 'C')
+    pdf.ln(10)
+    
+    # Stats
+    pdf.set_font('Arial', '', 16)
+    for label, value in data.items():
+        if label == 'mood_data': continue
+        pdf.set_text_color(29, 185, 84)
+        pdf.cell(0, 10, f"{label}:", 0, 1, 'L')
+        pdf.set_text_color(255, 255, 255)
+        if isinstance(value, list):
+            pdf.multi_cell(0, 10, ", ".join(value), 0, 'L')
+        else:
+            pdf.cell(0, 10, str(value), 0, 1, 'L')
+        pdf.ln(5)
+    
+    return pdf.output()
+
+def get_group_wrapped(df, stopwords):
+    # 1. Total Activity
+    total_msgs = len(df)
+    
+    # 2. Peak Hour
+    peak_hour = df['Datetime'].dt.hour.value_counts().index[0]
+    
+    # 3. Top Categories (The Vibe)
+    all_cats = [cat for sublist in df['AI_Category'] for cat in sublist]
+    top_cats = [c for c, count in Counter(all_cats).most_common(3)]
+    
+    # 4. Top Emojis
+    emoji_counts = get_emoji_counts(df['Message'])
+    top_emojis = [e for e, count in emoji_counts.most_common(5)]
+    
+    # 5. Most Active Member
+    top_member = df['Sender'].value_counts().index[0]
+    
+    return {
+        'Total Group Messages': total_msgs,
+        'Peak Group Activity Hour': f"{peak_hour}:00",
+        'Group Vibe (Top Categories)': top_cats,
+        'Top Group Emojis': top_emojis,
+        'Chat MVP (Most Messages)': top_member
+    }
+
 st.markdown("""
 <style>
-    .metric-card {background-color: #f0f2f6; padding: 15px; border-radius: 10px; text-align: center; margin-bottom: 10px;}
+    .metric-card {background-color: #f0f2f6; padding: 20px; border-radius: 15px; text-align: center; margin-bottom: 20px; border: 1px solid #ddd;}
+    .wrapped-card {background: linear-gradient(135deg, #1db954 0%, #191414 100%); color: white; padding: 30px; border-radius: 20px; text-align: center; box-shadow: 0 10px 20px rgba(0,0,0,0.3);}
+    .wrapped-header {font-size: 48px; font-weight: bold; margin-bottom: 10px;}
+    .wrapped-stat {font-size: 24px; margin: 10px 0;}
+    .wrapped-value {font-size: 32px; font-weight: bold; color: #1db954;}
     div[data-testid="stMetricValue"] {font-size: 24px;}
 </style>
 """, unsafe_allow_html=True)
@@ -50,12 +119,14 @@ def load_data(uploaded_file=None, use_fallback=True):
         "Simping": ['crush', 'cute', 'date', 'love', 'bhabhi', 'jiju', 'relationship'],
         "Cravings": ['food', 'eat', 'mess', 'canteen', 'swiggy', 'pizza', 'chai'],
         "Logistics": ['kab', 'kahan', 'time', 'meet', 'link', 'ok', 'done', 'reach'],
+        "Gossip": ['drama', 'secret', 'guess', 'hear', 'leak', 'news', 'hot', 'spice'],
+        "Money": ['gpay', 'pay', 'bill', 'split', 'cash', 'money', 'rupees', 'rs', 'price', 'cost'],
     }
     
     topics = default_topics
     lexicon_error = None
     
-    ALLOWED_TOPICS = set(default_topics.keys()) | {"Other"}
+    ALLOWED_TOPICS = {"Study", "Rant", "Fun", "Simping", "Cravings", "Logistics", "Gossip", "Money", "Other"}
 
     # Dynamically find the lexicon file
     if uploaded_file:
@@ -101,11 +172,11 @@ def load_data(uploaded_file=None, use_fallback=True):
     manual_stopwords = {
         'hai', 'tha', 'thi', 'the', 'ke', 'ko', 'mein', 'se', 'ka', 'ki', 'kya',
         'aur', 'par', 'bhi', 'toh', 'hi', 'ho', 'h', 'n', 'is', 'it', 'to', 'of',
-        'in', 'for', 'and', 'but', 'so', 'that', 'this', 'you', 'me', 'my', 'i',
-        'ye', 'wo', 'jo', 'kar', 'raha', 'rahe', 'wali', 'wale', 'wala', 'kuch',
-        'sab', 'karna', 'karo', 'kiya', 'gaya', 'gayi', 'hua', 'hue', 'hi', 'han',
-        'haa', 'haan', 'ok', 'okay', 'kk', 'k', 'hmm', 'hmmm', 'acha', 'accha',
-        'media', 'omitted', 'image', 'video', 'sticker', 'pm -', 'am -'
+        'in', 'for', 'and', 'but', 'so', 'that', 'this', 'you', 'me', 'my', 'i', 'kal', 'teri', 'din', 'dekh', 'baat',
+        'ye', 'wo', 'jo', 'kar', 'raha', 'rahe', 'wali', 'wale', 'wala', 'kuch', 'fir', 'itna', 'baar', 'agar',
+        'sab', 'karna', 'karo', 'kiya', 'gaya', 'gayi', 'hua', 'hue', 'hi', 'han', 'aaj', 'bas', 'bol', 'phir', 'tere', 'kaise',
+        'haa', 'haan', 'ok', 'okay', 'kk', 'k', 'hmm', 'hmmm', 'acha', 'accha', 'mere', 'hoga', 'maine', 'log' , 'yeh', 'kyu', 'woh', 'mera', 'hota', 'bola', 'diya',
+        'media', 'omitted', 'image', 'video', 'sticker', 'pm -', 'am -', 'nahi', 'nhi', 'mai', 'hain', 'rha', 'abhi', 'mujhe', 'koi', 'liye', 'rahi', 'rahe', 'raha', 'gaya', 'gayi', 'hua', 'hue', 'hai', 'haii', 'hii', 'hiii'
     }
     stopwords.update(manual_stopwords)
 
@@ -158,28 +229,43 @@ def load_data(uploaded_file=None, use_fallback=True):
     df['Clean_Text'] = df['Message'].str.replace(sys_pattern, '', regex=True).str.lower()
     
     # 4. HYBRID CLASSIFICATION
-    df['AI_Category'] = df.index.map(lambda x: ai_classes.get(str(x), "Unclassified"))
+    # Handle multi-label AI categories
+    df['AI_Category'] = df.index.map(lambda x: ai_classes.get(str(x), ["Unclassified"]))
+    
+    # Ensure all AI_Category values are lists
+    df['AI_Category'] = df['AI_Category'].apply(lambda x: x if isinstance(x, list) else [x])
     
     def get_lexicon_topic(text):
         text_words = set(text.lower().split())
+        found_categories = []
         for category, keywords in topics.items():
             if not keywords: continue
             if any(k in text_words for k in keywords):
-                return category
-        return 'Other'
+                found_categories.append(category)
+        return found_categories if found_categories else ['Other']
 
     # Apply Fallback only if enabled
     if use_fallback:
         df['AI_Category'] = df.apply(
-            lambda row: row['AI_Category'] if row['AI_Category'] != "Unclassified" else get_lexicon_topic(row['Clean_Text']), 
+            lambda row: row['AI_Category'] if row['AI_Category'] != ["Unclassified"] else get_lexicon_topic(row['Clean_Text']), 
             axis=1
         )
     else:
-        # If fallback disabled, mark unclassified as "Other"
-        df.loc[df['AI_Category'] == "Unclassified", 'AI_Category'] = "Other"
+        # If fallback disabled, mark unclassified as ["Other"]
+        # Use a simpler way to set list values in a column
+        df.loc[df['AI_Category'].apply(lambda x: x == ["Unclassified"]), 'AI_Category'] = df.loc[df['AI_Category'].apply(lambda x: x == ["Unclassified"]), 'AI_Category'].apply(lambda _: ["Other"])
     
-    # Force Cleaning
-    df['AI_Category'] = df['AI_Category'].apply(lambda x: x.capitalize() if x.capitalize() in ALLOWED_TOPICS else "Other")
+    # Force Cleaning and validate against ALLOWED_TOPICS
+    def clean_categories(cats):
+        cleaned = [c.capitalize() for c in cats if c.capitalize() in ALLOWED_TOPICS]
+        if not cleaned:
+            return ["Other"]
+        # If multiple categories including 'Other', remove 'Other'
+        if len(cleaned) > 1 and "Other" in cleaned:
+            cleaned.remove("Other")
+        return list(set(cleaned))
+
+    df['AI_Category'] = df['AI_Category'].apply(clean_categories)
 
     # 5. Sentiment
     analyzer = SentimentIntensityAnalyzer()
@@ -202,6 +288,14 @@ def get_emoji_counts(text_series):
         all_emojis.extend([e['emoji'] for e in emoji.emoji_list(text)])
     return Counter(all_emojis)
 
+def get_emoji_contributions(df):
+    emoji_data = []
+    for _, row in df.iterrows():
+        emojis = [e['emoji'] for e in emoji.emoji_list(str(row['Message']))]
+        for em in emojis:
+            emoji_data.append({'Emoji': em, 'Sender': row['Sender']})
+    return pd.DataFrame(emoji_data)
+
 # ==========================================
 # 2. METRICS ENGINES
 # ==========================================
@@ -219,15 +313,13 @@ def calculate_psychometrics(full_df):
     
     # --- CONFIGURATION ---
     targets = ['Rant', 'Fun']
-    noise_cats = ['Logistics', 'Study', 'Cravings', 'Simping', 'Other']
+    noise_cats = ['Logistics', 'Study', 'Cravings', 'Simping', 'Other', 'Money', 'Gossip']
     
     # 1. NEW BASELINE (DILUTED)
-    # As requested: Global Baseline INCLUDES noise.
-    # This represents the raw probability of stumbling upon a Rant in the wild.
     total_msgs = len(df_s)
     if total_msgs > 0:
-        global_rant_prob = len(df_s[df_s['AI_Category'] == 'Rant']) / total_msgs
-        global_fun_prob = len(df_s[df_s['AI_Category'] == 'Fun']) / total_msgs
+        global_rant_prob = len(df_s[df_s['AI_Category'].apply(lambda x: 'Rant' in x)]) / total_msgs
+        global_fun_prob = len(df_s[df_s['AI_Category'].apply(lambda x: 'Fun' in x)]) / total_msgs
     else:
         global_rant_prob, global_fun_prob = 0, 0
 
@@ -235,8 +327,8 @@ def calculate_psychometrics(full_df):
         u_msgs = df_s[df_s['Sender'] == user]
         if len(u_msgs) < 10: continue 
         
-        # Calculate Media Sent Count
-        media_sent_count = u_msgs['Message'].str.contains(r'<Media omitted>', na=False).sum()
+        # Calculate Money Count
+        money_count = u_msgs['AI_Category'].apply(lambda x: 'Money' in x).sum()
 
         # Calculate Media Sent Count
         media_sent_count = u_msgs['Message'].str.contains(r'<Media omitted>', na=False).sum()
@@ -256,39 +348,41 @@ def calculate_psychometrics(full_df):
         
         for idx in user_indices:
             try:
-                user_cat = df_s.loc[idx, 'AI_Category']
-                if user_cat not in targets: continue
+                user_cats = df_s.loc[idx, 'AI_Category']
+                primary_cat = None
+                for target in targets:
+                    if target in user_cats:
+                        primary_cat = target
+                        break
+                
+                if not primary_cat: continue
 
-                # BONUS 2: INITIATOR CHECK (Still applied)
-                # If 2+ previous msgs were already this category, ignore (Bandwagoning)
+                # BONUS 2: INITIATOR CHECK
                 prev_start = max(0, idx-5)
                 prev_window = df_s.loc[prev_start : idx-1]
-                same_cat_prev = prev_window[prev_window['AI_Category'] == user_cat]
+                same_cat_prev = prev_window[prev_window['AI_Category'].apply(lambda x: primary_cat in x)]
                 if len(same_cat_prev) >= 2: continue
 
                 # --- LOOK AHEAD 10 MESSAGES ---
                 window = df_s.loc[idx+1 : idx+10]
                 others = window[window['Sender'] != user]
                 
-                # Time Constraint: 20 mins (Still applied to keep it relevant)
                 user_time = df_s.loc[idx, 'Datetime']
                 valid_responses = others[others['Datetime'] <= (user_time + pd.Timedelta(minutes=20))]
 
                 if not valid_responses.empty:
-                    # --- NOISE FILTER (As requested: Remove noise from user window) ---
-                    meaningful_responses = valid_responses[~valid_responses['AI_Category'].isin(noise_cats)]
+                    meaningful_responses = valid_responses[~valid_responses['AI_Category'].apply(lambda x: any(c in noise_cats for c in x))]
                     
                     if not meaningful_responses.empty:
-                        if user_cat == 'Rant':
+                        if primary_cat == 'Rant':
                             rant_opportunities += len(meaningful_responses)
-                            rant_success += len(meaningful_responses[meaningful_responses['AI_Category'] == 'Rant'])
-                        elif user_cat == 'Fun':
+                            rant_success += len(meaningful_responses[meaningful_responses['AI_Category'].apply(lambda x: 'Rant' in x)])
+                        elif primary_cat == 'Fun':
                             fun_opportunities += len(meaningful_responses)
-                            fun_success += len(meaningful_responses[meaningful_responses['AI_Category'] == 'Fun'])
+                            fun_success += len(meaningful_responses[meaningful_responses['AI_Category'].apply(lambda x: 'Fun' in x)])
             except: pass
         
         # Calculate Scores
-        # (Concentrated User Rate) - (Diluted Global Baseline)
         r_score = (rant_success / rant_opportunities) - global_rant_prob if rant_opportunities > 0 else 0
         f_score = (fun_success / fun_opportunities) - global_fun_prob if fun_opportunities > 0 else 0
 
@@ -299,6 +393,7 @@ def calculate_psychometrics(full_df):
             'Ignored Count': ignored,
             'Reply Time': round(avg_reply_min, 1),
             'Media Sent': media_sent_count,
+            'Money Msgs': money_count,
             'Rant Contagion': round(r_score * 100, 2),
             'Fun Contagion': round(f_score * 100, 2)
         })
@@ -320,6 +415,61 @@ def analyze_conversations(full_df):
     
     convos['Duration_Min'] = (convos['End_Time'] - convos['Start_Time']).dt.total_seconds() / 60
     return convos[(convos['Msg_Count'] > 2) & (convos['Duration_Min'] > 0)]
+
+def get_user_wrapped(selected_user, full_df, stopwords):
+    user_df = full_df[full_df['Sender'] == selected_user]
+    
+    # 1. Top Emoji
+    emoji_counts = get_emoji_counts(user_df['Message'])
+    top_emoji = emoji_counts.most_common(1)[0][0] if emoji_counts else "📝"
+    
+    # 2. Most Active Hour
+    hourly_counts = user_df['Datetime'].dt.hour.value_counts()
+    peak_hour = hourly_counts.index[0] if not hourly_counts.empty else 0
+    peak_hour_str = f"{peak_hour}:00"
+    
+    # 3. Best Friend (Lowest reply latency)
+    df_sorted = full_df.sort_values('Datetime')
+    df_sorted['Prev_Sender'] = df_sorted['Sender'].shift(1)
+    df_sorted['Time_Diff'] = df_sorted['Datetime'].diff().dt.total_seconds()
+    
+    replies_to_user = df_sorted[(df_sorted['Prev_Sender'] == selected_user) & 
+                                (df_sorted['Sender'] != selected_user) & 
+                                (df_sorted['Time_Diff'] < 1800)]
+    
+    if not replies_to_user.empty:
+        latencies = replies_to_user.groupby('Sender')['Time_Diff'].mean()
+        counts = replies_to_user.groupby('Sender').size()
+        best_friends = latencies[counts >= 5].sort_values()
+        best_friend = best_friends.index[0] if not best_friends.empty else replies_to_user['Sender'].mode()[0]
+    else:
+        best_friend = "The Group"
+
+    # 4. Vocabulary Fingerprint (TF-IDF)
+    user_docs = full_df.groupby('Sender')['Clean_Text'].apply(lambda x: " ".join(x.astype(str))).reset_index()
+    
+    try:
+        vectorizer = TfidfVectorizer(stop_words=list(stopwords), min_df=1)
+        tfidf_matrix = vectorizer.fit_transform(user_docs['Clean_Text'])
+        feature_names = vectorizer.get_feature_names_out()
+        
+        user_idx = user_docs[user_docs['Sender'] == selected_user].index[0]
+        row = tfidf_matrix.getrow(user_idx).toarray()[0]
+        top_indices = row.argsort()[-5:][::-1]
+        fingerprint = [feature_names[i] for i in top_indices if row[i] > 0]
+    except:
+        fingerprint = ["N/A"]
+
+    # 5. Mood Arc (Sentiment over time)
+    mood_data = user_df.set_index('Datetime').resample('ME')['Sentiment'].mean().fillna(0)
+    
+    return {
+        'top_emoji': top_emoji,
+        'peak_hour': peak_hour_str,
+        'best_friend': best_friend,
+        'fingerprint': fingerprint,
+        'mood_data': mood_data
+    }
 
 # ==========================================
 # 3. UI MAIN
@@ -362,13 +512,14 @@ else:
 # 4. TABS
 # ==========================================
 
-tab1, tab2, tab3, tab4, tab5, tab6 = st.tabs([
+tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs([
     "📈 Activity", 
     "🧠 Psycho-Metrics", 
     "🗣️ Topics",
     "💬 Convo Health",
     "🤝 Network", 
-    "📄 Data"
+    "📄 Data",
+    "🎁 Wrapped"
 ])
 
 # --- TAB 1: ACTIVITY ---
@@ -398,16 +549,29 @@ with tab1:
         st.plotly_chart(fig_bar, use_container_width=True)
 
     st.markdown("---")
-    st.subheader("Top Emojis Used")
-    emoji_counts = get_emoji_counts(view_df['Message'])
-    if emoji_counts:
-        emoji_df = pd.DataFrame(emoji_counts.most_common(10), columns=['Emoji', 'Count'])
-        fig_emoji = px.bar(emoji_df, x='Count', y='Emoji', orientation='h', title="Most Used Emojis", template='plotly_white')
-        fig_emoji.update_layout(
-            yaxis={'categoryorder':'total ascending', 'tickfont': {'size': 20}},
-            height=500 # Increased height for better visibility
-        )
-        st.plotly_chart(fig_emoji, use_container_width=True)
+    st.subheader("Emoji Insights")
+    emoji_contrib_df = get_emoji_contributions(view_df)
+    if not emoji_contrib_df.empty:
+        # Aggregate total counts for the pie
+        emoji_counts = emoji_contrib_df['Emoji'].value_counts().reset_index()
+        emoji_counts.columns = ['Emoji', 'Total Count']
+        
+        # Prepare hover data: Top 5 contributors per emoji
+        hover_texts = []
+        for em in emoji_counts['Emoji']:
+            contribs = emoji_contrib_df[emoji_contrib_df['Emoji'] == em]['Sender'].value_counts().head(5)
+            text = "<br>".join([f"{s}: {c}" for s, c in contribs.items()])
+            hover_texts.append(f"<b>Top Contributors:</b><br>{text}")
+        
+        emoji_counts['Hover_Text'] = hover_texts
+        
+        fig_emoji_pie = px.pie(emoji_counts.head(15), names='Emoji', values='Total Count', 
+                               title="Most Used Emojis (Hover for Top Contributors)",
+                               hole=0.4, template='plotly_white')
+        fig_emoji_pie.update_traces(textposition='inside', textinfo='percent+label',
+                                    customdata=emoji_counts['Hover_Text'],
+                                    hovertemplate="Emoji: %{label}<br>Count: %{value}<br>%{customdata}")
+        st.plotly_chart(fig_emoji_pie, use_container_width=True)
     else:
         st.info("No emojis found in this selection.")
 
@@ -426,25 +590,29 @@ with tab2:
 
             st.markdown("---")
             st.subheader("Influence Scores (Contagion)")
-            c_a, c_b = st.columns(2)
+            c_a, c_b, c_c = st.columns(3)
             with c_a:
-                st.markdown("**🤬 Rant Contagion** (Group rants after they speak)")
+                st.markdown("**🤬 Rant Contagion**")
                 st.dataframe(psy_df[['User', 'Rant Contagion']].sort_values('Rant Contagion', ascending=False).style.background_gradient(cmap="Reds"), use_container_width=True, hide_index=True)
             with c_b:
-                st.markdown("**🎉 Fun Contagion** (Group laughs after they speak)")
+                st.markdown("**🎉 Fun Contagion**")
                 st.dataframe(psy_df[['User', 'Fun Contagion']].sort_values('Fun Contagion', ascending=False).style.background_gradient(cmap="Greens"), use_container_width=True, hide_index=True)
+            with c_c:
+                st.markdown("**💸 Money Leaderboard**")
+                st.dataframe(psy_df[['User', 'Money Msgs']].sort_values('Money Msgs', ascending=False).style.background_gradient(cmap="YlOrBr"), use_container_width=True, hide_index=True)
     else:
         st.info("Select 'Overview' to see group comparisons.")
 
 # --- TAB 3: TOPICS ---
 with tab3:
     st.subheader(f"🗣️ Topic Breakdown")
-    cat_counts = view_df['AI_Category'].value_counts().reset_index()
+    # Explode multi-label categories for accurate counting
+    cat_counts = view_df.explode('AI_Category')['AI_Category'].value_counts().reset_index()
     cat_counts.columns = ['Category', 'Count']
     color_map = {
         'Study': '#3498db', 'Rant': '#e74c3c', 'Fun': '#f1c40f', 
         'Logistics': '#95a5a6', 'Cravings': '#e67e22', 
-        'Simping': '#ff69b4', 'Other': '#bdc3c7'
+        'Simping': '#ff69b4', 'Money': '#2ecc71', 'Gossip': '#9b59b6', 'Other': '#bdc3c7'
     }
     
     c1, c2 = st.columns(2)
@@ -458,9 +626,8 @@ with tab3:
 
         words_for_counting = []
         if zipf_mode:
-            # Filter out empty strings before joining
             words_for_counting = " ".join(view_df[view_df['Clean_Text'].astype(bool)]['Clean_Text']).split()
-            st.warning("Zipf's Law mode is active: All words are considered (no stopwords, no length filtering).")
+            st.warning("Zipf's Law mode is active: All words are considered.")
         else:
             all_words_raw = " ".join(view_df[view_df['Clean_Text'].astype(bool)]['Clean_Text']).split()
             words_for_counting = [w for w in all_words_raw if w not in stopwords and len(w) >= 3]
@@ -475,70 +642,43 @@ with tab3:
         fig_w = px.bar(w_df, x='Count', y='Word', orientation='h', title=chart_title, template='plotly_white')
         
         if zipf_mode and not w_df.empty:
-            # Calculate theoretical Zipf frequencies
             max_freq = w_df['Count'].iloc[0]
             ranks = np.arange(1, len(w_df) + 1)
             zipf_freqs = max_freq / ranks
-            
-            # Add Zipf's Law curve as a line trace
             fig_w.add_trace(go.Scatter(
-                x=zipf_freqs, 
-                y=w_df['Word'], 
-                mode='lines+markers', 
-                name="Zipf's Law (Theoretical)",
-                line=dict(color='yellow', width=2),
-                marker=dict(color='yellow', size=8),
-                hoverinfo='text',
-                text=[f"Rank {r}: Expected {f:.0f}" for r, f in zip(ranks, zipf_freqs)]
+                x=zipf_freqs, y=w_df['Word'], mode='lines+markers', name="Zipf's Law",
+                line=dict(color='yellow', width=2), marker=dict(color='yellow', size=8)
             ))
             
-            fig_w.update_layout(showlegend=True) # Show legend for the new trace
+            fig_w.update_layout(showlegend=True)
         fig_w.update_layout(yaxis={'categoryorder':'total ascending'})
         st.plotly_chart(fig_w, use_container_width=True)
 
         st.markdown("---")
         st.subheader("Most Repeated Phrases")
-
-        # Filter out empty strings before joining
         all_clean_text = " ".join(view_df[view_df['Clean_Text'].astype(bool)]['Clean_Text'])
         
-        for n in range(2, 11): # N-grams from 2-word to 10-word
+        for n in range(2, 11): 
             ngrams = generate_ngrams(all_clean_text, n)
-            if not ngrams:
-                continue
-
+            if not ngrams: continue
             common_ngrams = Counter(ngrams).most_common()
-            
-            # Filter by frequency > 30 and get top 10, but remove barrier for 5-grams
             filtered_ngrams = []
             for phrase, count in common_ngrams:
-                if n == 5 or count > 30: # No frequency barrier for 5-grams
-                    filtered_ngrams.append((phrase, count))
-                # The break condition needs to be adjusted slightly to ensure top 10 are always considered for n=5
-                if n != 5 and len(filtered_ngrams) >= 10 and count <= 30: # Stop if we have 10 and next one is <= 30
-                    break
-                elif n == 5 and len(filtered_ngrams) >= 10: # For n=5, just take top 10 regardless of count
-                    break
+                if n == 5 or count > 30: filtered_ngrams.append((phrase, count))
+                if len(filtered_ngrams) >= 10: break
             
             if filtered_ngrams:
                 ngram_df = pd.DataFrame(filtered_ngrams, columns=['Phrase', 'Count'])
-                # Ensure only top 10 are displayed after filtering
-                ngram_df = ngram_df.head(10)
-                if not ngram_df.empty:
-                    fig_ngram = px.bar(ngram_df, x='Count', y='Phrase', orientation='h', 
-                                       title=f"Top {n}-Word Phrases", template='plotly_white')
-                    fig_ngram.update_layout(yaxis={'categoryorder':'total ascending'})
-                    st.plotly_chart(fig_ngram, use_container_width=True)
+                fig_ngram = px.bar(ngram_df, x='Count', y='Phrase', orientation='h', 
+                                   title=f"Top {n}-Word Phrases", template='plotly_white')
+                fig_ngram.update_layout(yaxis={'categoryorder':'total ascending'})
+                st.plotly_chart(fig_ngram, use_container_width=True)
             else:
-                # If no n-grams meet the criteria for this 'n', then likely none will for higher 'n' either.
-                # This implements the "stop until the top phrase freq isn't more than 30"
                 break
         
         st.markdown("---")
         st.subheader("Most Tagged Members (@mentions)")
-        
         all_mentions = [mention.lower() for sublist in view_df['Mentions'] for mention in sublist]
-        
         if all_mentions:
             mention_counts = Counter(all_mentions).most_common(10)
             mention_df = pd.DataFrame(mention_counts, columns=['Member', 'Count'])
@@ -547,13 +687,12 @@ with tab3:
             fig_mentions.update_layout(yaxis={'categoryorder':'total ascending'})
             st.plotly_chart(fig_mentions, use_container_width=True)
         else:
-            st.info("No @mentions found in this chat selection.")
+            st.info("No @mentions found.")
 
 # --- TAB 4: CONVO HEALTH ---
 with tab4:
     if selected_user == "Overview (Everyone)":
         st.subheader("💬 Conversation Analysis")
-        st.caption("Grouping messages into 'Sessions' (15 min gaps).")
         convos = analyze_conversations(df)
         m1, m2, m3 = st.columns(3)
         m1.metric("Total Conversations", len(convos))
@@ -564,7 +703,7 @@ with tab4:
                           x='Start_Time', y=['Duration_Min', 'Msg_Count'], title="Weekly Trends", template='plotly_white')
         st.plotly_chart(fig_trend, use_container_width=True)
         fig_scat = px.scatter(convos, x='Duration_Min', y='Msg_Count', color='Participants', size='Participants',
-                            title="Conversation Scatter (Depth vs Speed)", range_x=[0, 120], range_y=[0, 200], template='plotly_white')
+                            title="Conversation Scatter", range_x=[0, 120], range_y=[0, 200], template='plotly_white')
         st.plotly_chart(fig_scat, use_container_width=True)
     else:
         st.info("Global metric only.")
@@ -616,3 +755,124 @@ with tab5:
 # --- TAB 6: DATA ---
 with tab6:
     st.dataframe(view_df[['Datetime', 'Sender', 'Message', 'AI_Category', 'Sentiment']], use_container_width=True)
+
+# --- TAB 7: WRAPPED ---
+with tab7:
+    if selected_user == "Overview (Everyone)":
+        st.subheader("🎊 Group Wrapped: The Big Picture")
+        with st.spinner("Generating Group Wrapped..."):
+            group_wrapped = get_group_wrapped(df, stopwords)
+        
+        st.markdown(f"""
+        <div class="wrapped-card">
+            <div class="wrapped-header">Our Group Wrapped</div>
+            <div class="wrapped-stat">Total Messages Sent</div>
+            <div class="wrapped-value" style="font-size: 80px;">{group_wrapped['Total Group Messages']}</div>
+        </div>
+        """, unsafe_allow_html=True)
+        
+        st.markdown("<br>", unsafe_allow_html=True)
+        
+        c1, c2 = st.columns(2)
+        with c1:
+            st.markdown(f"""
+            <div class="metric-card">
+                <h3>🏆 Chat MVP</h3>
+                <p>The most active member:</p>
+                <h2 style="color: #1db954;">{group_wrapped['Chat MVP (Most Messages)']}</h2>
+            </div>
+            """, unsafe_allow_html=True)
+            
+            st.markdown(f"""
+            <div class="metric-card">
+                <h3>🕒 Group Peak Hour</h3>
+                <p>When the chat is most alive:</p>
+                <h2 style="color: #1db954;">{group_wrapped['Peak Group Activity Hour']}</h2>
+            </div>
+            """, unsafe_allow_html=True)
+
+        with c2:
+            st.markdown(f"""
+            <div class="metric-card">
+                <h3>🎭 The Group Vibe</h3>
+                <p>Top 3 categories discussed:</p>
+                <h2 style="color: #1db954;">{", ".join(group_wrapped['Group Vibe (Top Categories)'])}</h2>
+            </div>
+            """, unsafe_allow_html=True)
+            
+            st.markdown(f"""
+            <div class="metric-card">
+                <h3>✨ Group Emojis</h3>
+                <p>The group's favorite reactions:</p>
+                <h2 style="color: #1db954;">{" ".join(group_wrapped['Top Group Emojis'])}</h2>
+            </div>
+            """, unsafe_allow_html=True)
+        
+        # PDF Download for Group
+        if st.button("📄 Export Group Wrapped to PDF"):
+            pdf_bytes = generate_pdf(group_wrapped, "Our Group Wrapped")
+            b64 = base64.b64encode(pdf_bytes).decode()
+            href = f'<a href="data:application/pdf;base64,{b64}" download="Group_Wrapped.pdf">Download Group_Wrapped.pdf</a>'
+            st.markdown(href, unsafe_allow_html=True)
+
+    else:
+        with st.spinner(f"Generating Wrapped for {selected_user}..."):
+            wrapped = get_user_wrapped(selected_user, df, stopwords)
+        
+        st.markdown(f"""
+        <div class="wrapped-card">
+            <div class="wrapped-header">{selected_user}'s Wrapped</div>
+            <div class="wrapped-stat">Your Year in One Emoji</div>
+            <div class="wrapped-value" style="font-size: 80px;">{wrapped['top_emoji']}</div>
+        </div>
+        """, unsafe_allow_html=True)
+        
+        st.markdown("<br>", unsafe_allow_html=True)
+        
+        c1, c2 = st.columns(2)
+        with c1:
+            st.markdown(f"""
+            <div class="metric-card">
+                <h3>🤝 Best Friend</h3>
+                <p>The person who replies to you fastest:</p>
+                <h2 style="color: #1db954;">{wrapped['best_friend']}</h2>
+            </div>
+            """, unsafe_allow_html=True)
+            
+            st.markdown(f"""
+            <div class="metric-card">
+                <h3>🕒 Peak Energy</h3>
+                <p>You're most active at:</p>
+                <h2 style="color: #1db954;">{wrapped['peak_hour']}</h2>
+            </div>
+            """, unsafe_allow_html=True)
+
+        with c2:
+            st.markdown(f"""
+            <div class="metric-card">
+                <h3>🗣️ Signature Words</h3>
+                <p>Words you use more than anyone else:</p>
+                <h2 style="color: #1db954;">{", ".join(wrapped['fingerprint'])}</h2>
+            </div>
+            """, unsafe_allow_html=True)
+            
+            # Mood Arc Sparkline
+            fig_mood = px.line(wrapped['mood_data'].reset_index(), x='Datetime', y='Sentiment', 
+                              title="Your Mood Arc (Sentiment)", template='plotly_dark')
+            fig_mood.update_traces(line_color='#1db954', fill='tozeroy')
+            fig_mood.update_layout(height=200, margin=dict(l=0, r=0, t=30, b=0))
+            st.plotly_chart(fig_mood, use_container_width=True)
+        
+        # PDF Download for User
+        if st.button(f"📄 Export {selected_user}'s Wrapped to PDF"):
+            # Prepare data for PDF (rename keys for clarity)
+            pdf_data = {
+                "Top Emoji": wrapped['top_emoji'],
+                "Most Active Hour": wrapped['peak_hour'],
+                "Best Friend (Fastest Reply)": wrapped['best_friend'],
+                "Signature Vocabulary": wrapped['fingerprint']
+            }
+            pdf_bytes = generate_pdf(pdf_data, f"{selected_user}'s Wrapped")
+            b64 = base64.b64encode(pdf_bytes).decode()
+            href = f'<a href="data:application/pdf;base64,{b64}" download="{selected_user}_Wrapped.pdf">Download {selected_user}_Wrapped.pdf</a>'
+            st.markdown(href, unsafe_allow_html=True)

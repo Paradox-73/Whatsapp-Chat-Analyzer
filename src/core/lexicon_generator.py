@@ -15,7 +15,7 @@ load_dotenv()
 # CONFIGURATION
 # ==========================================
 # Default model, can be overridden by env or args
-DEFAULT_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2")
+DEFAULT_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:7b")
 
 WORD_LIMIT = 5000 
 
@@ -82,17 +82,19 @@ def update_lexicon(filepath, model_name=DEFAULT_MODEL):
     # Find New Words
     known_words = set(existing_data['lexicon'].keys()) | set(existing_data['stopwords'])
     current_top_words = parse_and_count_words(filepath)
-    new_words = list(current_top_words - known_words)
+    new_words_list = list(current_top_words - known_words)
     
-    if not new_words:
+    if not new_words_list:
         print("No new words to classify!")
         return
 
-    print(f"Found {len(new_words)} new words. Using Ollama model: {model_name}...")
+    total_batches = (len(new_words_list) + BATCH_SIZE - 1) // BATCH_SIZE
+    print(f"Found {len(new_words_list)} new words. Using Ollama model: {model_name}...")
 
-    for i in range(0, len(new_words), BATCH_SIZE):
-        batch = new_words[i:i+BATCH_SIZE]
-        print(f"Processing batch {i//BATCH_SIZE + 1} ({len(batch)} words)...", end=" ", flush=True)
+    for i in range(0, len(new_words_list), BATCH_SIZE):
+        batch_num = i // BATCH_SIZE + 1
+        batch = new_words_list[i:i+BATCH_SIZE]
+        print(f"Batch {batch_num} of {total_batches} ({len(batch)} words)...", end=" ", flush=True)
         
         system_prompt = """
         You are an AI assistant specialized in linguistics and sentiment analysis for Hinglish/English chat data.
@@ -113,6 +115,8 @@ def update_lexicon(filepath, model_name=DEFAULT_MODEL):
             - "Simping": (crush, cute, date, love, bhabhi, relationship)
             - "Cravings": (food, eat, mess, canteen, swiggy, pizza, chai)
             - "Logistics": (kab, kahan, time, meet, link, ok, done, reach)
+            - "Gossip": (drama, secret, guess, hear, leak, news, hot, spice)
+            - "Money": (gpay, pay, bill, split, cash, money, rupees, rs, price, cost)
         
         Do not create new categories. If a word fits none, do not add it to topics.
         """
@@ -153,6 +157,13 @@ def update_lexicon(filepath, model_name=DEFAULT_MODEL):
         except Exception as e:
             print(f"❌ Batch failed: {e}")
             time.sleep(1)
+
+    # Sort lexicographically for better organization
+    existing_data['lexicon'] = dict(sorted(existing_data['lexicon'].items()))
+    existing_data['stopwords'].sort()
+    existing_data['topics'] = dict(sorted(existing_data['topics'].items()))
+    for topic in existing_data['topics']:
+        existing_data['topics'][topic].sort()
 
     with open(output_file, 'w') as f:
         json.dump(existing_data, f, indent=4)

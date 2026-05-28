@@ -9,3 +9,6 @@ ollama
 python-dotenv
 matplotlib
 jinja2
+sentence-transformers
+scikit-learn
+fpdf2

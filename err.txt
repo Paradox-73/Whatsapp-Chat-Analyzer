@@ -1,0 +1,18 @@
+fpdf.errors.FPDFUnicodeEncodingException: Character "🤣" at index 0 in text is outside the range of characters supported by the font used: "helvetica". Please consider using a Unicode font.
+
+File "E:\Projects\Chat analysis\src\app.py", line 813, in <module>
+    pdf_bytes = generate_pdf(group_wrapped, "Our Group Wrapped")
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+File "E:\Projects\Chat analysis\src\app.py", line 50, in generate_pdf
+    pdf.multi_cell(0, 10, ", ".join(value), 0, 'L')
+File "E:\Projects\Chat analysis\chat\Lib\site-packages\fpdf\fpdf.py", line 281, in wrapper
+    return fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^
+File "E:\Projects\Chat analysis\chat\Lib\site-packages\fpdf\deprecation.py", line 36, in wrapper
+    return fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^
+File "E:\Projects\Chat analysis\chat\Lib\site-packages\fpdf\fpdf.py", line 4891, in multi_cell
+    text = self.normalize_text(text)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^
+File "E:\Projects\Chat analysis\chat\Lib\site-packages\fpdf\fpdf.py", line 5683, in normalize_text
+    raise FPDFUnicodeEncodingException(
